@@ -19,6 +19,8 @@ It runs on Cloudflare Workers' free plan, so commands are answered instantly.
 
 - `/start`, `/city` pick the city.
 - `/group` picks another group (Lviv) or address (Kyiv).
+- `/addresses` lists every address (Kyiv) or group (Lviv) you've picked, up to 10: tap one to switch
+  to it, 🗑 to delete it. Notifications go to the one you're on.
 - `/now` shows the current schedule for your group.
 - `/stop` unsubscribes you.
 

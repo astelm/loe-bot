@@ -1,8 +1,8 @@
 import { fetchSchedules, GROUPS, toSortable, type DaySchedule, type Interval } from "./loe.js";
 import { diff, fmtInterval, formatDuration, formatList, kyivMinutes, sameIntervals, totalMinutes } from "./schedule.js";
 import {
-  allSubscribers, getLatest, getPending, getSubscriber, removeSubscriber, saveLatest, saveSubscriber, setPending,
-  type City, type Pending, type Subscriber,
+  allSubscribers, getLatest, getPending, getSubscriber, removeAddress, removeSubscriber, saveAddress, savedAddresses,
+  saveLatest, saveSubscriber, setPending, type City, type Pending, type Saved, type Subscriber,
 } from "./store.js";
 import { liveYasno, sameHouse, type Option, type Yasno } from "./yasno.js";
 
@@ -78,6 +78,25 @@ export function groupKeyboard(current?: string) {
 const optionsKeyboard = (prefix: string, options: Option[]) => ({
   inline_keyboard: options.map((o, i) => [{ text: o.name, callback_data: `${prefix}:${i}` }]),
 });
+
+const isCurrent = (s: Saved, sub: Subscriber | null) =>
+  !!sub && sub.city === s.city && sub.group === s.group && (sub.address ?? null) === s.address;
+
+/** "Київ: вул. Хрещатик, 27Б · черга 15.1" or "Львів · група 1.1". */
+export const savedLabel = (s: Saved) =>
+  `${CITY_NAMES[s.city]}${s.address ? `: ${s.address}` : ""} · ${groupWord(s.city)} ${s.group}`;
+
+/** One row per saved address: pick it, or delete it (not the current one). */
+export function savedKeyboard(saved: Saved[], sub: Subscriber | null) {
+  return {
+    inline_keyboard: [
+      ...saved.map((s) => isCurrent(s, sub)
+        ? [{ text: `✅ ${savedLabel(s)}`, callback_data: `addr:${s.id}` }]
+        : [{ text: savedLabel(s), callback_data: `addr:${s.id}` }, { text: "🗑", callback_data: `del:${s.id}` }]),
+      [{ text: "➕ Нова адреса", callback_data: "add" }],
+    ],
+  };
+}
 
 function renderDay(day: DaySchedule, group: string, city: City): string {
   const intervals = day.groups[group];
@@ -158,10 +177,21 @@ async function subscribe(ctx: Ctx, city: City, group: string, address: string | 
   await ctx.env.DB.batch([
     saveSubscriber(ctx.env.DB, { chatId: ctx.chatId, city, group, address, lastSent }),
     setPending(ctx.env.DB, ctx.chatId, null),
+    ...saveAddress(ctx.env.DB, ctx.chatId, { city, group, address }, ctx.now),
   ]);
   const what = address ? `${escape(address)} — ${groupWord(city)} <b>${group}</b>` : `Групу <b>${group}</b>`;
   await send(ctx.env, ctx.chatId, `✅ ${what} збережено. Повідомлю, щойно графік зміниться, і нагадаю перед відключенням.`);
   await send(ctx.env, ctx.chatId, renderAll(days, group, city, ctx.now));
+}
+
+async function showSaved(ctx: Ctx) {
+  const saved = await savedAddresses(ctx.env.DB, ctx.chatId);
+  if (!saved.length) {
+    return void (await send(ctx.env, ctx.chatId, "Збережених адрес ще немає. Обери місто:", { reply_markup: cityKeyboard() }));
+  }
+  const sub = await getSubscriber(ctx.env.DB, ctx.chatId);
+  const hint = sub ? "Натисни адресу, щоб перемкнутися на неї." : "Сповіщення вимкнені. Натисни адресу, щоб увімкнути їх для неї.";
+  await send(ctx.env, ctx.chatId, `📍 <b>Збережені адреси</b>\n${hint}`, { reply_markup: savedKeyboard(saved, sub) });
 }
 
 async function askStreet(ctx: Ctx, text = "Напиши назву вулиці в Києві, наприклад: <i>Хрещатик</i>") {
@@ -226,6 +256,18 @@ async function handleCallback(ctx: Ctx, query: NonNullable<Update["callback_quer
     await askStreet(ctx, "Київ (Yasno). Черга залежить від адреси.\nНапиши назву вулиці, наприклад: <i>Хрещатик</i>");
   } else if (kind === "group" && (GROUPS as readonly string[]).includes(value)) {
     await subscribe(ctx, "lviv", value, null);
+  } else if (kind === "addr") {
+    const s = (await savedAddresses(ctx.env.DB, ctx.chatId)).find((a) => a.id === Number(value));
+    if (!s) return void (await send(ctx.env, ctx.chatId, "Цієї адреси вже немає в списку. /addresses"));
+    await subscribe(ctx, s.city, s.group, s.address);
+  } else if (kind === "del") {
+    const sub = await getSubscriber(ctx.env.DB, ctx.chatId);
+    const s = (await savedAddresses(ctx.env.DB, ctx.chatId)).find((a) => a.id === Number(value));
+    // The current one stays: it's what notifications are sent for.
+    if (s && !isCurrent(s, sub)) await removeAddress(ctx.env.DB, ctx.chatId, s.id).run();
+    await showSaved(ctx);
+  } else if (kind === "add") {
+    await send(ctx.env, ctx.chatId, "Обери місто:", { reply_markup: cityKeyboard() });
   } else if (kind === "street" || kind === "house") {
     const pending = await getPending(ctx.env.DB, ctx.chatId);
     const i = Number(value);
@@ -269,9 +311,11 @@ export async function handleUpdate(
     if (!sub) return void (await send(env, ctx.chatId, "Спершу обери місто: /city"));
     const where = sub.address ? `📍 ${escape(sub.address)}\n\n` : "";
     await send(env, ctx.chatId, where + renderAll(await currentSchedules(ctx, sub.city), sub.group, sub.city, ctx.now));
+  } else if (command === "/addresses") {
+    await showSaved(ctx);
   } else if (command === "/stop") {
     await env.DB.batch([removeSubscriber(env.DB, ctx.chatId), setPending(env.DB, ctx.chatId, null)]);
-    await send(env, ctx.chatId, "Сповіщення вимкнено. /start — щоб увімкнути знову.");
+    await send(env, ctx.chatId, "Сповіщення вимкнено. /start або /addresses — щоб увімкнути знову.");
   }
 }
 

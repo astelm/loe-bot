@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handleUpdate, runPoll, SEND_LIMIT } from "../src/bot.js";
-import { allSubscribers, getSubscriber } from "../src/store.js";
+import { allSubscribers, getSubscriber, MAX_SAVED, savedAddresses } from "../src/store.js";
 import { day, env, fakeTelegram, message, press } from "./helpers.js";
 
 const today = day("17.10.2026", { "1.1": [{ from: "20:00", to: "22:00" }], "2.1": [] });
@@ -115,4 +115,50 @@ test("failed fetch changes nothing", async () => {
   const calls = fakeTelegram();
   assert.match(await runPoll(e, { fetchFn: async () => { throw new Error("LOE API responded 502"); } }), /fetch failed/);
   assert.equal(calls.length, 0);
+});
+
+test("/addresses lists past choices, switches between them and deletes", async () => {
+  const e = env();
+  let calls = fakeTelegram();
+  await handleUpdate(e, message(1, "/addresses"), { fetchFn, now });
+  assert.match(calls[0].text, /Збережених адрес ще немає/);
+
+  await handleUpdate(e, press(1, "group:1.1"), { fetchFn, now });
+  await handleUpdate(e, press(1, "group:2.1"), { fetchFn, now });
+  await handleUpdate(e, press(1, "group:1.1"), { fetchFn, now: now + 1 });
+  calls = fakeTelegram();
+  await handleUpdate(e, message(1, "/addresses"), { fetchFn, now });
+  let rows = calls[0].reply_markup.inline_keyboard;
+  assert.deepEqual(rows.map((r: any[]) => r[0].text), ["✅ Львів · група 1.1", "Львів · група 2.1", "➕ Нова адреса"]);
+  assert.equal(rows[0].length, 1); // the current one can't be deleted
+
+  // Switch to 2.1.
+  calls = fakeTelegram();
+  await handleUpdate(e, press(1, rows[1][0].callback_data), { fetchFn, now });
+  assert.equal((await getSubscriber(e.DB, "1"))?.group, "2.1");
+  assert.match(calls.find((c) => c.method === "sendMessage")!.text, /Групу <b>2.1<\/b> збережено/);
+
+  // Delete 1.1, which is no longer current.
+  calls = fakeTelegram();
+  await handleUpdate(e, press(1, rows[0][0].callback_data.replace("addr", "del")), { fetchFn, now });
+  rows = calls.find((c) => c.method === "sendMessage")!.reply_markup.inline_keyboard;
+  assert.deepEqual(rows.map((r: any[]) => r[0].text), ["✅ Львів · група 2.1", "➕ Нова адреса"]);
+
+  // /stop keeps the list, and a saved address turns notifications back on.
+  await handleUpdate(e, message(1, "/stop"), { fetchFn, now });
+  calls = fakeTelegram();
+  await handleUpdate(e, message(1, "/addresses"), { fetchFn, now });
+  assert.match(calls[0].text, /Сповіщення вимкнені/);
+  await handleUpdate(e, press(1, calls[0].reply_markup.inline_keyboard[0][0].callback_data), { fetchFn, now });
+  assert.equal((await getSubscriber(e.DB, "1"))?.group, "2.1");
+});
+
+test("keeps the most recently used MAX_SAVED addresses", async () => {
+  const e = env();
+  fakeTelegram();
+  const groups = ["1.1", "1.2", "2.1", "2.2", "3.1", "3.2", "4.1", "4.2", "5.1", "5.2", "6.1", "6.2"];
+  for (const [i, g] of groups.entries()) await handleUpdate(e, press(1, `group:${g}`), { fetchFn, now: now + i });
+  const saved = await savedAddresses(e.DB, "1");
+  assert.equal(saved.length, MAX_SAVED);
+  assert.deepEqual(saved.map((s) => s.group), groups.slice(2));
 });

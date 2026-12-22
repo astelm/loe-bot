@@ -53,6 +53,7 @@ export default {
           { command: "now", description: "Поточний графік" },
           { command: "city", description: "Обрати місто" },
           { command: "group", description: "Змінити групу або адресу" },
+          { command: "addresses", description: "Збережені адреси" },
           { command: "stop", description: "Вимкнути сповіщення" },
         ],
       });

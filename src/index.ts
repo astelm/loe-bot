@@ -18,7 +18,8 @@ async function pollTwice(env: Env, city: City, scheduledTime: number): Promise<v
 
 /** Creates missing tables and applies migrations. Safe to run again. */
 async function setupDb(env: Env): Promise<void> {
-  await env.DB.exec(SCHEMA.trim());
+  // One statement at a time: a multi-statement exec in production didn't create the addresses table.
+  for (const sql of SCHEMA.trim().split("\n")) await env.DB.prepare(sql).run();
   for (const sql of MIGRATIONS) {
     await env.DB.exec(sql).catch(() => {}); // the column already exists
   }

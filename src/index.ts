@@ -48,6 +48,14 @@ export default {
         secret_token: env.WEBHOOK_SECRET,
         allowed_updates: ["message", "callback_query"],
       });
+      // A list for a narrower scope or a language takes priority over the default one, so a
+      // leftover one would hide new commands. Drop them all and keep only the default list.
+      for (const type of ["default", "all_private_chats", "all_group_chats", "all_chat_administrators"]) {
+        for (const language_code of ["", "uk", "ru", "en"]) {
+          if (type === "default" && !language_code) continue;
+          await telegram(env, "deleteMyCommands", { scope: { type }, language_code }).catch(() => {});
+        }
+      }
       await telegram(env, "setMyCommands", {
         commands: [
           { command: "now", description: "Поточний графік" },
